@@ -90,12 +90,14 @@ td input,td select{padding:4px 6px;font-size:.95em;border-radius:6px}
 .gc-ph:after{content:'';width:42px;height:42px;border-radius:12px;border:2px solid rgba(201,137,159,.35);box-shadow:16px 12px 0 rgba(229,184,95,.28)}
 .gc-body{padding:10px 12px;display:flex;flex-direction:column;gap:4px;flex:1}
 .group-card .top{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
-.group-card .name{font-size:1em;font-weight:500;line-height:1.35}
+.group-card .name{font-size:1em;font-weight:500;line-height:1.35;min-width:0;overflow-wrap:anywhere}
+.gc-status{position:relative;display:flex;justify-content:flex-end;flex-shrink:0}
+.gc-status.has-countdown{min-width:6.5em}
+.gc-countdown{position:absolute;top:calc(100% + 3px);right:0;font-size:.75em}
 .group-card .meta{display:flex;gap:6px 10px;font-size:.85em;color:var(--ink-soft);flex-wrap:wrap;margin-top:auto}
 @media(min-width:800px){
   .app{max-width:1120px}
   .group-grid{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
-  .group-card .name{overflow-wrap:anywhere}
 }
 
 .tabs{display:flex;gap:2px;margin-bottom:1rem;border-bottom:2px solid var(--accent-soft);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
@@ -216,7 +218,7 @@ const DEFAULT_SETTINGS={
   showPrice:true,
   defaultType:'basic',
   defaultStatus:'進行中',
-  statuses:'進行中,已截團待收款,收款中,已收完定金,已完成收款,已到貨,已結團,已流團',
+  statuses:'進行中,已截團待收款,收款中,已收完定金,已完成收款,已到貨,已結團,已流團,已過囤貨期限',
   typeCarryLabel:'帶多統計',
   typeCarryDesc:'社團售物，帶越多越優先',
   typeBoxLabel:'拆盒',
@@ -314,12 +316,35 @@ function getTypes(){
     basic:{label:s.typeBasicLabel,badge:'b-blue',desc:s.typeBasicDesc},
   };
 }
-function getStatuses(){return S().statuses.split(',').map(s=>s.trim()).filter(Boolean);}
+const STORAGE_EXPIRED='已過囤貨期限';
+const ARRIVED_STATUSES=['已到貨','已結團',STORAGE_EXPIRED];
+function getStatuses(){
+  const list=S().statuses.split(',').map(s=>s.trim()).filter(Boolean);
+  if(!list.includes(STORAGE_EXPIRED))list.push(STORAGE_EXPIRED);
+  return list;
+}
+function storageDeadline(g,now=Date.now()){
+  if(!g.arrivedAt)return null;
+  const limit=new Date(g.arrivedAt);
+  if(!Number.isFinite(limit.getTime()))return null;
+  limit.setMonth(limit.getMonth()+2);
+  const remaining=limit-now;
+  const days=Math.sign(remaining)*Math.ceil(Math.abs(remaining)/86400000);
+  return {limit,days};
+}
+function expireStorageGroup(g,now){
+  if(g.status!=='已到貨')return false;
+  const storage=storageDeadline(g,now);
+  if(!storage||storage.limit.getTime()>now)return false;
+  g.status=STORAGE_EXPIRED;
+  return true;
+}
 function getSB(){
   const colors=['b-green','b-amber','b-blue','b-purple','b-gray','b-teal','b-coral','b-red'];
   const st=getStatuses();const m={};
   st.forEach((s,i)=>{m[s]=colors[i%colors.length];});
   m['已流團']='b-gray';
+  m[STORAGE_EXPIRED]='b-red';
   return m;
 }
 function applyTheme(){
@@ -504,7 +529,12 @@ function renameLocalPayNotesEverywhere(oldNick,newNick){
   if(changed)saveLocalPayNotes(store);
 }let _vdb=null;
 function loadDB(){
-  if(RO){if(!_vdb){_vdb=window.VIEWER_DB;releaseLegacyBindLocks(_vdb);}return _vdb;}
+  const now=Date.now();
+  if(RO){
+    if(!_vdb){_vdb=window.VIEWER_DB;releaseLegacyBindLocks(_vdb);}
+    for(const g of _vdb.groups)expireStorageGroup(g,now);
+    return _vdb;
+  }
   const rawDb=localStorage.getItem('gp_db2')||'{"groups":[],"nid":1}';
   const db=JSON.parse(rawDb);
   let changed=releaseLegacyBindLocks(db);
@@ -517,6 +547,7 @@ function loadDB(){
     if(g.deadline&&g.status==='進行中'&&new Date(g.deadline)<new Date()){g.status='已截團待收款';changed=true;}
     // 既有的已到貨團補上到貨時間（囤貨期限起算點，可在團內設定校正）
     if(['已到貨','已結團'].includes(g.status)&&!g.arrivedAt){g.arrivedAt=Date.now();changed=true;}
+    if(expireStorageGroup(g,now))changed=true;
     if(g.fixEnded||g.fixEndByProduct){
       if(!g.fixPriorityStages)g.fixPriorityStages={};
       if(g.fixEnded){
@@ -629,6 +660,7 @@ function renderHome(){
   const archived=groups.filter(g=>g.status==='已封存');
 
   const TYPES=getTypes();const st=S();
+  const homeStatuses=['進行中','已截團待收款','收款中','已收完定金','已完成收款','已到貨',STORAGE_EXPIRED,'已流團'];
   const searchIcon='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.5" y1="15.5" x2="21" y2="21"/></svg>';
   let h=`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${RO?'.3rem':'1rem'};gap:6px">
     <h1 style="margin:0">${esc(st.appTitle)}</h1>
@@ -648,9 +680,9 @@ function renderHome(){
     </div>
     <div class="filter-chips"><span class="chip ${homeFilter===''?'active':''}" onclick="homeFilter='';render()">全部</span>
     ${RO
-      ?['進行中','已截團待收款','收款中','已收完定金','已完成收款','已到貨','已流團'].map(s=>`<span class="chip ${homeFilter===s?'active':''}" onclick="homeFilter='${s}';render()">${s}</span>`).join('')
+      ?homeStatuses.map(s=>`<span class="chip ${homeFilter===s?'active':''}" onclick="homeFilter='${s}';render()">${s}</span>`).join('')
       :[...Object.entries(TYPES).map(([k,v])=>`<span class="chip ${homeFilter===k?'active':''}" onclick="homeFilter='${k}';render()">${v.label}</span>`),
-        ...['進行中','已截團待收款','收款中','已收完定金','已完成收款','已到貨','已流團'].map(s=>`<span class="chip ${homeFilter===s?'active':''}" onclick="homeFilter='${s}';render()">${s}</span>`)
+        ...homeStatuses.map(s=>`<span class="chip ${homeFilter===s?'active':''}" onclick="homeFilter='${s}';render()">${s}</span>`)
       ].join('')}</div>`;
 
   const byNew=(a,b)=>(b.createdAt||'').localeCompare(a.createdAt||'')||b.id-a.id;
@@ -680,10 +712,12 @@ function groupCard(g,dim){
   const closeDate=g.deadline?g.deadline.replace('T',' ').replace(/-/g,'/'):'';
   const T=getTypes(),SB=getSB();
   const ti=T[g.type]||T.basic;
+  const storage=g.status==='已到貨'?storageDeadline(g):null;
+  const showCountdown=storage&&storage.days>=0;
   return `<div class="group-card" onclick="goGroup(${g.id})" style="${dim?'opacity:.6':''}">
     ${g.cover?`<img class="gc-cover" src="${g.cover}" style="object-position:${coverPos(g)}">`:`<div class="gc-cover gc-ph"></div>`}
     <div class="gc-body">
-      <div class="top"><span class="name">${g.starGroup?'<span style="color:#d4a017">★</span> ':''}${esc(g.name)}</span><span class="badge ${SB[g.status]||'b-gray'}">${g.status}</span></div>
+      <div class="top"><span class="name">${g.starGroup?'<span style="color:#d4a017">★</span> ':''}${esc(g.name)}</span><div class="gc-status${showCountdown?' has-countdown':''}"><span class="badge ${SB[g.status]||'b-gray'}">${g.status}</span>${showCountdown?`<span class="badge gc-countdown ${storage.days<=14?'b-amber':'b-gray'}">囤貨剩 ${storage.days} 天</span>`:''}</div></div>
       <div><span class="badge ${ti.badge}">${ti.label}</span></div>
       <div class="meta"><span>${buyers} 人</span><span>${productCount} 種商品</span>${(g.unitIds||[]).length?`<span style="display:inline-flex;gap:3px;align-items:center">${g.unitIds.map(id=>{const u=allUnits.find(x=>x.id===id);return u?(u.icon?`<img src="${u.icon}" title="${esc(u.name)}" style="width:18px;height:18px;object-fit:cover;border-radius:4px">`:`<span title="${esc(u.name)}" style="font-size:11px;padding:1px 5px;background:var(--accent-soft);border-radius:8px">${esc(u.name)}</span>`):'';}).join('')}</span>`:''}</div>
       <div class="meta"><span>${openDate} ~ ${closeDate}</span></div>
@@ -843,7 +877,7 @@ function memberGroupAllShipped(list,ship,nick){
     return !!(ship[key]&&ship[key].s);
   });
 }
-function isShipQueryGroup(g){return ['已收完定金','已完成收款','已到貨','已結團'].includes(g.status);}
+function isShipQueryGroup(g){return ARRIVED_STATUSES.includes(g.status)||['已收完定金','已完成收款'].includes(g.status);}
 function shipNickMatches(query,nicks=Object.keys(getTeam()).sort()){
   const q=String(query||'').trim().toLocaleLowerCase();
   return q?nicks.filter(n=>String(n).toLocaleLowerCase().includes(q)):[];
@@ -878,7 +912,7 @@ function showShipModal(){
       if(!list.length)continue;
       const ship=g.ship||{};
       let rows='';
-      const groupArrived=['已到貨','已結團'].includes(g.status);
+      const groupArrived=ARRIVED_STATUSES.includes(g.status);
       const allShipped=memberGroupAllShipped(list,ship,_spNick);
       for(const o of list){
         const fullKey=`${o.bpId||''}|||${o.item}|||${o.bind?1:0}|||${_spNick}`;
@@ -905,10 +939,9 @@ function showShipModal(){
       }
       // 囤貨期限：轉成已到貨後 2 個月
       let storageLine='';
-      if(groupArrived&&g.arrivedAt&&!allShipped){
-        const limit=new Date(g.arrivedAt);
-        limit.setMonth(limit.getMonth()+2);
-        const days=Math.ceil((limit-new Date())/86400000);
+      const storage=groupArrived&&!allShipped?storageDeadline(g):null;
+      if(storage){
+        const {limit,days}=storage;
         const ds=`${limit.getFullYear()}/${String(limit.getMonth()+1).padStart(2,'0')}/${String(limit.getDate()).padStart(2,'0')}`;
         storageLine=days<0
           ?`<span class="badge b-red">囤貨期限 ${ds}（已逾期 ${-days} 天）</span>`
@@ -949,14 +982,14 @@ function effArrived(g,key){
   if(Object.prototype.hasOwnProperty.call(st,'a'))return !!st.a;
   const productId=String(key||'').split('|||')[0];
   if(productId&&Object.prototype.hasOwnProperty.call(g.productArrival||{},productId))return !!g.productArrival[productId];
-  const groupArrived=['已到貨','已結團'].includes(g.status);
+  const groupArrived=ARRIVED_STATUSES.includes(g.status);
   if(Object.prototype.hasOwnProperty.call(st,'na'))return groupArrived&&!st.na;
   return groupArrived;
 }
 function productArrived(g,productId){
   const key=String(productId);
   if(Object.prototype.hasOwnProperty.call(g.productArrival||{},key))return !!g.productArrival[key];
-  return ['已到貨','已結團'].includes(g.status);
+  return ARRIVED_STATUSES.includes(g.status);
 }
 function productArrivalSelect(g,p){
   const arrived=productArrived(g,p.id);
@@ -3285,14 +3318,15 @@ function calcBoxes(g,p){
     if(isFrozen&&pin&&!pin.empty&&!pin.bind){
       const pinnedOrder=pin.oid?orderById.get(pin.oid):null;
       const pinnedPriority=pinnedOrder?boxOrderPriority(g,p,item,{...pinnedOrder,oid:pinnedOrder.id},team,admins):{cls:3,rank:0,epoch:0};
-      const slotIdx=remaining[item].findIndex(u=>{
-        if(!u||u.bind)return false;
-        if((u.priorityEpoch||0)!==(pinnedPriority.epoch||0))return false;
-        const candidateCls=u.priorityCls??3;
-        if(candidateCls===0)return pinnedPriority.cls>0||(pinnedPriority.cls===0&&(u.priorityRank||0)<(pinnedPriority.rank||0));
-        if(u.isAdmin)return candidateCls<pinnedPriority.cls;
-        return false;
-      });
+      const pinnedLiftTarget=!!(pinnedOrder&&liftTargetIds[pinnedOrder.nick]?.has(pinnedOrder.id));
+      const slotIdx=pinnedLiftTarget?-1:remaining[item].findIndex(u=>{
+          if(!u||u.bind)return false;
+          if((u.priorityEpoch||0)!==(pinnedPriority.epoch||0))return false;
+          const candidateCls=u.priorityCls??3;
+          if(candidateCls===0)return pinnedPriority.cls>0||(pinnedPriority.cls===0&&(u.priorityRank||0)<(pinnedPriority.rank||0));
+          if(u.isAdmin)return candidateCls<pinnedPriority.cls;
+          return false;
+        });
       if(slotIdx>=0){
         const u=remaining[item].splice(slotIdx,1)[0];
         for(const frozenKey of Object.keys(frozenPins)){
@@ -3964,8 +3998,8 @@ function clearArrivalOverrides(g){
 }
 // 轉成整團已到貨時，先統一重置為已到貨；之後仍可逐項調整
 function markArrival(g,newStatus,oldStatus){
-  const arrived=['已到貨','已結團'].includes(newStatus);
-  const wasArrived=['已到貨','已結團'].includes(oldStatus);
+  const arrived=ARRIVED_STATUSES.includes(newStatus);
+  const wasArrived=ARRIVED_STATUSES.includes(oldStatus);
   if(arrived&&!wasArrived)clearArrivalOverrides(g);
   if(arrived&&!g.arrivedAt)g.arrivedAt=Date.now();
   if(!arrived&&g.arrivedAt)delete g.arrivedAt;
@@ -6200,6 +6234,24 @@ function scheduleFixPriorityRefresh(){
     if(reopen)showFixEndModal(_fixPriorityModalGid);
   },delay);
 }
+let storageRefreshTimer=null;
+function scheduleStorageRefresh(){
+  clearTimeout(storageRefreshTimer);
+  const now=Date.now();
+  let next=Infinity;
+  for(const g of loadDB().groups){
+    if(g.status!=='已到貨')continue;
+    const storage=storageDeadline(g,now);
+    if(!storage)continue;
+    const limit=storage.limit.getTime();
+    const refresh=view==='home'&&storage.days>1?limit-(storage.days-1)*86400000:limit;
+    next=Math.min(next,refresh);
+  }
+  if(Number.isFinite(next))storageRefreshTimer=setTimeout(()=>{
+    if(document.getElementById('gsStatus')){scheduleStorageRefresh();return;}
+    render();
+  },Math.min(2147483000,Math.max(1,next-now)));
+}
 function toggleEditMode(){
   _editMode=!_editMode;
   const btn=document.getElementById('editTextBtn');
@@ -6256,7 +6308,7 @@ function stripEditUI(){
 }
 
 const _renderCore=render;
-render=function(){_renderCore();applyTextOverrides();stripEditUI();scheduleFixPriorityRefresh();};
+render=function(){_renderCore();applyTextOverrides();stripEditUI();scheduleFixPriorityRefresh();scheduleStorageRefresh();};
 const _openModalCore=openModal;
 openModal=function(html){_openModalCore(html);applyTextOverrides();stripEditUI();};
 
